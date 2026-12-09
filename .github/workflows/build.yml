@@ -15,5 +15,5 @@ jobs:
       - run: gh release download -R 2dust/AndroidLibXrayLite -p libv2ray.aar -D myvpn/app/libs
         env: {GH_TOKEN: '${{ github.token }}'}
       - run: gradle -p myvpn assembleDebug -Dorg.gradle.jvmargs=-Xmx3g
-      - run: gh release create "build-${{ github.run_number }}" myvpn/app/build/outputs/apk/debug/app-debug.apk -R ${{ github.repository }} --title "MyVPN #${{ github.run_number }}" --notes "Debug build"
+      - run: gh release create "build-${{ github.run_number }}" myvpn/app/build/outputs/apk/debug/app-debug.apk -R ${{ github.repository }} --title "MyVPN build ${{ github.run_number }}" --notes "Debug build"
         env: {GH_TOKEN: '${{ github.token }}'}
