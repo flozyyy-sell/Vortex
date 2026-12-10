@@ -26,6 +26,14 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Download matching V2Ray library
+        run: |
+          mkdir -p app/libs
+          curl -fL \
+            https://github.com/2dust/AndroidLibXrayLite/releases/download/v26.12.2/libv2ray.aar \
+            -o app/libs/libv2ray.aar
+          ls -lh app/libs/libv2ray.aar
+
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
