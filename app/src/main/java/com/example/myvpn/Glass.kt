@@ -1,9 +1,13 @@
 package com.example.myvpn
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Outline
@@ -19,8 +23,9 @@ import android.view.View
 /**
  * iOS-style "liquid glass" surface.
  *
- * Layers (bottom to top): translucent tinted body, bottom shade, bottom caustic glow,
- * top sheen, inner bevel, a specular highlight that follows the phone tilt, an occasional
+ * Layers (bottom to top): frosted copy of the blurred backdrop (see [GlassBackdrop]),
+ * a light wash, translucent tint, bottom shade, bottom caustic glow, top sheen,
+ * inner bevel, a specular highlight that follows the phone tilt, an occasional
  * glare sweep, and a thin specular rim that is bright in the top-left and bottom-right.
  */
 class GlassDrawable(
@@ -29,8 +34,14 @@ class GlassDrawable(
     private val oval: Boolean,
     private val ring: Int,
     private val density: Float,
-    private val strong: Boolean
+    private val strong: Boolean,
+    private val useBackdrop: Boolean = true
 ) : Drawable() {
+    private val backPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        isFilterBitmap = true
+        colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.35f) })
+    }
+    private val wash = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(if (strong) 0 else 22, 255, 255, 255) }
     private val body = Paint(Paint.ANTI_ALIAS_FLAG)
     private val sheen = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shade = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -45,8 +56,12 @@ class GlassDrawable(
     private val ringRect = RectF()
     private val specM = Matrix()
     private val glareM = Matrix()
+    private val backM = Matrix()
+    private val loc = IntArray(2)
     private var specShader: Shader? = null
     private var glareShader: Shader? = null
+    private var backShader: BitmapShader? = null
+    private var backBitmap: Bitmap? = null
     private var corner = 0f
     private var bw = 0f
     private var bh = 0f
@@ -98,24 +113,24 @@ class GlassDrawable(
         )
         sheen.shader = LinearGradient(
             0f, t, 0f, t + h * 0.55f,
-            Color.argb(if (strong) 96 else 58, 255, 255, 255), Color.argb(0, 255, 255, 255),
+            Color.argb(if (strong) 84 else 46, 255, 255, 255), Color.argb(0, 255, 255, 255),
             Shader.TileMode.CLAMP
         )
         shade.shader = LinearGradient(
             0f, t + h * 0.5f, 0f, bt,
-            Color.argb(0, 0, 0, 0), Color.argb(if (strong) 38 else 52, 0, 0, 0),
+            Color.argb(0, 0, 0, 0), Color.argb(if (strong) 38 else 44, 0, 0, 0),
             Shader.TileMode.CLAMP
         )
         // light bouncing around inside the glass, bottom edge
         caustic.shader = RadialGradient(
             (l + r) / 2f, bt, maxOf(h * 1.1f, w * 0.45f),
-            Color.argb(if (strong) 78 else 44, 255, 255, 255), Color.argb(0, 255, 255, 255),
+            Color.argb(if (strong) 78 else 40, 255, 255, 255), Color.argb(0, 255, 255, 255),
             Shader.TileMode.CLAMP
         )
         // tilt-driven specular highlight: rests in the top-left corner, slides with the phone
         val sh = RadialGradient(
             l + w * 0.3f, t + h * 0.15f, maxOf(w, h) * 0.5f,
-            Color.argb(if (strong) 96 else 62, 255, 255, 255), Color.argb(0, 255, 255, 255),
+            Color.argb(if (strong) 96 else 54, 255, 255, 255), Color.argb(0, 255, 255, 255),
             Shader.TileMode.CLAMP
         )
         spec.shader = sh
@@ -125,7 +140,7 @@ class GlassDrawable(
             l, t, l + w * 0.5f, t + h * 0.18f,
             intArrayOf(
                 Color.argb(0, 255, 255, 255),
-                Color.argb(if (strong) 130 else 92, 255, 255, 255),
+                Color.argb(if (strong) 130 else 84, 255, 255, 255),
                 Color.argb(0, 255, 255, 255)
             ),
             floatArrayOf(0f, 0.5f, 1f),
@@ -169,8 +184,28 @@ class GlassDrawable(
         }
     }
 
+    /** Frosted glass: the blurred scene that sits behind the UI, cropped to where this surface is on screen. */
+    private fun drawBackdrop(canvas: Canvas) {
+        if (!useBackdrop) return
+        val bmp = GlassBackdrop.bitmap ?: return
+        val v = callback as? View ?: return
+        if (backBitmap !== bmp) {
+            val s = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            backShader = s
+            backBitmap = bmp
+            backPaint.shader = s
+        }
+        v.getLocationInWindow(loc)
+        backM.setScale(GlassBackdrop.w / bmp.width.toFloat(), GlassBackdrop.h / bmp.height.toFloat())
+        backM.postTranslate((GlassBackdrop.ox - loc[0]).toFloat(), (GlassBackdrop.oy - loc[1]).toFloat())
+        backShader?.setLocalMatrix(backM)
+        shape(canvas, outer, backPaint)
+    }
+
     override fun draw(canvas: Canvas) {
         if (outer.isEmpty()) return
+        drawBackdrop(canvas)
+        shape(canvas, outer, wash)
         shape(canvas, outer, body)
         shape(canvas, outer, shade)
         shape(canvas, outer, caustic)
@@ -213,10 +248,7 @@ class GlassDrawable(
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
-/**
- * Two big soft colour blobs behind the UI. Glass needs something colourful to
- * refract; on a flat dark background it just looks grey.
- */
+/** Kept for compatibility, no longer used by the main screen (see BlobOverlay). */
 class OrbOverlay(context: Context, private val color: Int, private val color2: Int = color) : View(context) {
     private val p1 = Paint(Paint.ANTI_ALIAS_FLAG)
     private val p2 = Paint(Paint.ANTI_ALIAS_FLAG)
