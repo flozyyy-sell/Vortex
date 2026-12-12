@@ -1,5 +1,7 @@
 package com.example.myvpn
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
@@ -16,6 +18,10 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.ColorDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import eightbitlab.com.blurview.BlurView
 import android.net.VpnService
 import android.os.Build
@@ -42,7 +48,7 @@ import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.concurrent.thread
 
-class MainActivity : Activity() {
+class MainActivity : Activity(), SensorEventListener {
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     private var links = mutableListOf<String>()
     private val pings = mutableMapOf<String, String>()
@@ -67,25 +73,39 @@ class MainActivity : Activity() {
     private var uaField: EditText? = null
     private var bg = 0; private var card = 0; private var tx = 0; private var dim = 0; private var ac = 0; private var ink = 0
     private var th: Th = Th("", "#FFFFFF", "#000000", "#111111")
+
+    // Every glass surface of the current screen: they all get the phone tilt and the glare sweep.
+    private val glassList = ArrayList<GlassDrawable>()
+    private var tiltX = 0f
+    private var tiltY = 0f
+    private var glareAnim: ValueAnimator? = null
+    private val sensors by lazy { getSystemService(SENSOR_SERVICE) as SensorManager }
+
     private val themes = listOf(
-        // Spotify: flat #121212 + #181818 cards, green pill buttons with black text, soft green tint at the top
-        Th("Spotify", "#1ED760", "#121212", "#181818", glass = false, rs = 0.55f, pillRound = true,
+        // Spotify: #121212 + #181818, green capsule buttons with black text, green tint at the top
+        Th("Spotify", "#1ED760", "#121212", "#181818", rs = 0.8f, pillRound = true,
             dm = "#B3B3B3", ink = "#000000", font = "sans-serif-medium", fx = false, tint = 0.16f),
-        // DotiFy: pure black and white, flat
+        // DotiFy: pure black and white, flat (the only theme without glass)
         Th("DotiFy", "#FFFFFF", "#000000", "#121212", glass = false, rs = 0.85f, pillRound = true,
             dm = "#8A8A8A", ink = "#000000", font = "sans-serif-medium", fx = false),
         // Yandex Music: black with the yellow accent (not red)
-        Th("Яндекс Музыка", "#FFDB4D", "#0B0B0B", "#1C1C1E", glass = false, rs = 1.0f,
+        Th("Яндекс Музыка", "#FFDB4D", "#0B0B0B", "#1C1C1E", rs = 1.1f,
             dm = "#8E8E93", ink = "#000000", fx = false),
         // INS: black with the Instagram gradient on accent controls
-        Th("INS", "#E1306C", "#000000", "#121212", glass = false, rs = 0.9f,
+        Th("INS", "#E1306C", "#000000", "#121212", rs = 1.0f,
             dm = "#A8A8A8", ink = "#FFFFFF", fx = false, grad = listOf("#962FBF", "#D62976", "#FA7E1E")),
         Th("Ocean", "#38D5E8", "#061116", "#11242C", font = "sans-serif-light"),
         Th("Graphite", "#C2CDD8", "#0B0F14", "#1A222B"),
         Th("Lavender", "#C4A7FF", "#0D0A16", "#1D1830"),
         Th("Sunset", "#FFAD70", "#140B08", "#291A14"),
         Th("Winter", "#BCEBFF", "#06111B", "#14283A"),
-        Th("WHITE SERPENT / OUROBOROS", "#F5F5F5", "#030303", "#151515"))
+        Th("WHITE SERPENT / OUROBOROS", "#F5F5F5", "#030303", "#151515"),
+        Th("Ember", "#FF7A3D", "#120805", "#2A140C", fxKind = "embers"),
+        Th("Sakura", "#FF9EC4", "#140A10", "#2B1520", fxKind = "petals"),
+        Th("Matrix", "#2BFF88", "#020A05", "#0B1A10", font = "monospace", fxKind = "rain"),
+        Th("Galaxy", "#9B8CFF", "#05030F", "#150F2E", fxKind = "stars"),
+        Th("Aurora", "#5CFFC8", "#031210", "#0C2A27", fxKind = "fireflies"),
+        Th("Lagoon", "#4DC3FF", "#03101A", "#0C2A3D", fxKind = "bubbles"))
     private val h = android.os.Handler(android.os.Looper.getMainLooper())
     private var quickConnectPending = false
 
@@ -117,6 +137,10 @@ class MainActivity : Activity() {
         super.onResume()
         TunnelService.onChange = { runOnUiThread { build() } }
         build()
+        sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
+            sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+        }
+        startGlare()
         if (quickConnectPending) h.post {
             if (quickConnectPending) {
                 quickConnectPending = false
@@ -124,10 +148,52 @@ class MainActivity : Activity() {
             }
         }
     }
-    override fun onPause() { saveUa(); h.removeCallbacksAndMessages(null); h2.removeCallbacksAndMessages(null); TunnelService.onChange = null; super.onPause() }
+    override fun onPause() {
+        saveUa(); h.removeCallbacksAndMessages(null); h2.removeCallbacksAndMessages(null); TunnelService.onChange = null
+        sensors.unregisterListener(this)
+        glareAnim?.removeAllListeners(); glareAnim?.cancel()
+        super.onPause()
+    }
     @Deprecated("") override fun onBackPressed() {
         if (tab == 1 && more == 0 && web?.canGoBack() == true) web?.goBack()
         else if (tab != 0) { tab = 0; build() } else super.onBackPressed()
+    }
+
+    // Phone tilt moves the specular highlight on every glass surface.
+    override fun onSensorChanged(e: SensorEvent) {
+        val nx = (-e.values[0] / 6f).coerceIn(-1f, 1f)
+        val ny = ((e.values[1] - 6f) / 6f).coerceIn(-1f, 1f)
+        val fx = tiltX + (nx - tiltX) * 0.12f
+        val fy = tiltY + (ny - tiltY) * 0.12f
+        if (kotlin.math.abs(fx - tiltX) + kotlin.math.abs(fy - tiltY) < 0.004f) return
+        tiltX = fx
+        tiltY = fy
+        for (g in glassList) g.tilt(tiltX, tiltY)
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    // A glare band sweeps over all glass every few seconds.
+    private fun startGlare() {
+        glareAnim?.removeAllListeners(); glareAnim?.cancel()
+        val a = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1500
+            addUpdateListener { v ->
+                val gv = v.animatedValue as Float
+                glassList.forEachIndexed { i, g ->
+                    val x = gv * 1.4f - (i % 10) * 0.035f
+                    g.sweep(if (x < 0f) -1f else x)
+                }
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    for (g in glassList) g.sweep(-1f)
+                    h.postDelayed({ startGlare() }, 6500)
+                }
+            })
+        }
+        glareAnim = a
+        a.start()
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -150,8 +216,8 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Surface background. Glass themes get real liquid-glass surfaces,
-     * flat themes (Spotify, Yandex Music, INS, DotiFy) get flat app-like surfaces.
+     * Surface background. Every theme except DotiFy gets liquid glass,
+     * DotiFy stays flat.
      */
     private fun bgd(c: Int, r: Int = 16, stroke: Int = 0, oval: Boolean = false): Drawable {
         if (r <= 6) return solid(c, r)
@@ -160,7 +226,10 @@ class MainActivity : Activity() {
         if (!th.glass) return solid(c, rr, oval, stroke)
         val accentFill = c == ac
         val tint = if (accentFill) Color.argb(215, Color.red(c), Color.green(c), Color.blue(c)) else c
-        return GlassDrawable(tint, dp(rr).toFloat(), oval, ringColor, resources.displayMetrics.density, accentFill)
+        return GlassDrawable(tint, dp(rr).toFloat(), oval, ringColor, resources.displayMetrics.density, accentFill).also {
+            it.tilt(tiltX, tiltY)
+            glassList.add(it)
+        }
     }
 
     private fun autoInk(c: Int): Int {
@@ -173,10 +242,10 @@ class MainActivity : Activity() {
         return when {
             g != null -> GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 intArrayOf(blend(bg, Color.parseColor(g[0]), 0.26f), bg, blend(bg, Color.parseColor(g[2]), 0.20f)))
-            th.glass -> GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(bg, blend(bg, ac, 0.13f), bg))
             th.tint > 0f -> GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(blend(bg, ac, th.tint), bg, bg))
+            th.glass -> GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(bg, blend(bg, ac, 0.13f), bg))
             else -> ColorDrawable(bg)
         }
     }
@@ -254,6 +323,7 @@ class MainActivity : Activity() {
 
     private fun build() {
         saveUa(); h2.removeCallbacksAndMessages(null)
+        glassList.clear()
         if (!TunnelService.connected && web != null) {
             (web!!.parent as? ViewGroup)?.removeView(web); web!!.destroy(); web = null
             if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) ProxyController.getInstance().clearProxyOverride({ it.run() }, {})
@@ -277,8 +347,11 @@ class MainActivity : Activity() {
         val bar = LinearLayout(this).apply {
             setPadding(dp(6), dp(6), dp(6), dp(6))
             if (th.glass) {
-                background = GlassDrawable(Color.argb(104, Color.red(rawCard), Color.green(rawCard), Color.blue(rawCard)),
+                val barGlass = GlassDrawable(Color.argb(104, Color.red(rawCard), Color.green(rawCard), Color.blue(rawCard)),
                     dp(30).toFloat(), false, 0, resources.displayMetrics.density, false)
+                barGlass.tilt(tiltX, tiltY)
+                glassList.add(barGlass)
+                background = barGlass
                 elevation = dp(16).toFloat()
                 tag = "liquid-glass"
             } else {
@@ -311,9 +384,16 @@ class MainActivity : Activity() {
             background = frameBackground()
             val activeTheme = prefs.getInt("accent", 0)
             val winter = activeTheme == 8 && prefs.getBoolean("winter_unlocked", false)
-            if (th.glass) addView(OrbOverlay(this@MainActivity, ac), FrameLayout.LayoutParams(-1, -1))
+            if (th.glass) {
+                val g = th.grad
+                val o1 = if (g != null) Color.parseColor(g[0]) else ac
+                val o2 = if (g != null) Color.parseColor(g[2]) else ac
+                addView(OrbOverlay(this@MainActivity, o1, o2), FrameLayout.LayoutParams(-1, -1))
+            }
             if (!winter && activeTheme != 9 && th.fx) {
-                addView(ParticleOverlay(this@MainActivity, ac), FrameLayout.LayoutParams(-1, -1))
+                val fxView: View = if (th.fxKind == "dots") ParticleOverlay(this@MainActivity, ac)
+                    else FxOverlay(this@MainActivity, th.fxKind, ac)
+                addView(fxView, FrameLayout.LayoutParams(-1, -1))
             }
             addView(shell, FrameLayout.LayoutParams(-1, -1))
             if (winter) addView(SnowOverlay(this@MainActivity), FrameLayout.LayoutParams(-1, -1))
@@ -353,9 +433,9 @@ class MainActivity : Activity() {
                     val blur = BlurView(this).apply {
                         setupWith(decor)
                             .setFrameClearDrawable(ColorDrawable(Color.TRANSPARENT))
-                            .setBlurRadius(20f)
+                            .setBlurRadius(24f)
                             .setBlurAutoUpdate(true)
-                        setOverlayColor(Color.argb(30, 255, 255, 255))
+                        setOverlayColor(Color.argb(34, 255, 255, 255))
                     }
                     wrapper.addView(blur, FrameLayout.LayoutParams(-1, -1))
                     child.elevation = 0f
@@ -855,11 +935,13 @@ class MainActivity : Activity() {
 }
 
 /**
- * @param glass  true = liquid-glass surfaces, false = flat app-like surfaces
+ * @param glass  true = liquid-glass surfaces, false = flat surfaces (only DotiFy)
  * @param rs     corner radius scale for cards/buttons
  * @param pillRound  fully rounded (capsule) buttons, like Spotify
  * @param ink    text colour on accent-filled controls (null = picked automatically)
- * @param tint   flat themes only: how strongly the accent tints the top of the screen
+ * @param fx     background particles on/off
+ * @param fxKind particle look: dots, embers, petals, rain, stars, fireflies, bubbles
+ * @param tint   how strongly the accent tints the top of the screen
  * @param grad   optional gradient used for accent-filled controls (Instagram)
  */
 class Th(
@@ -872,6 +954,7 @@ class Th(
     val ink: String? = null,
     val font: String = "sans-serif",
     val fx: Boolean = true,
+    val fxKind: String = "dots",
     val tint: Float = 0f,
     val grad: List<String>? = null
 )
