@@ -11,7 +11,9 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.ColorDrawable
 import eightbitlab.com.blurview.BlurView
@@ -23,6 +25,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.ProxyConfig
@@ -62,13 +65,22 @@ class MainActivity : Activity() {
         "HoYoverse (Genshin)" to "genshin.hoyoverse.com", "Google" to "www.google.com", "Cloudflare" to "1.1.1.1")
     private var web: WebView? = null
     private var uaField: EditText? = null
-    private var bg = 0; private var card = 0; private var tx = 0; private var dim = 0; private var ac = 0
+    private var bg = 0; private var card = 0; private var tx = 0; private var dim = 0; private var ac = 0; private var ink = 0
+    private var th: Th = Th("", "#FFFFFF", "#000000", "#111111")
     private val themes = listOf(
-        Th("Spotify", "#1ED760", "#070D0A", "#142019"),
-        Th("DotiFy", "#A78BFA", "#0B0912", "#1B1728"),
-        Th("Яндекс Музыка", "#FF6259", "#110A0B", "#241719"),
-        Th("INS", "#F472B6", "#110A11", "#241624"),
-        Th("Ocean", "#38D5E8", "#061116", "#11242C"),
+        // Spotify: flat #121212 + #181818 cards, green pill buttons with black text, soft green tint at the top
+        Th("Spotify", "#1ED760", "#121212", "#181818", glass = false, rs = 0.55f, pillRound = true,
+            dm = "#B3B3B3", ink = "#000000", font = "sans-serif-medium", fx = false, tint = 0.16f),
+        // DotiFy: pure black and white, flat
+        Th("DotiFy", "#FFFFFF", "#000000", "#121212", glass = false, rs = 0.85f, pillRound = true,
+            dm = "#8A8A8A", ink = "#000000", font = "sans-serif-medium", fx = false),
+        // Yandex Music: black with the yellow accent (not red)
+        Th("Яндекс Музыка", "#FFDB4D", "#0B0B0B", "#1C1C1E", glass = false, rs = 1.0f,
+            dm = "#8E8E93", ink = "#000000", fx = false),
+        // INS: black with the Instagram gradient on accent controls
+        Th("INS", "#E1306C", "#000000", "#121212", glass = false, rs = 0.9f,
+            dm = "#A8A8A8", ink = "#FFFFFF", fx = false, grad = listOf("#962FBF", "#D62976", "#FA7E1E")),
+        Th("Ocean", "#38D5E8", "#061116", "#11242C", font = "sans-serif-light"),
         Th("Graphite", "#C2CDD8", "#0B0F14", "#1A222B"),
         Th("Lavender", "#C4A7FF", "#0D0A16", "#1D1830"),
         Th("Sunset", "#FFAD70", "#140B08", "#291A14"),
@@ -124,11 +136,49 @@ class MainActivity : Activity() {
     private fun hwid() = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
         ?: prefs.getString("rid", null) ?: UUID.randomUUID().toString().also { prefs.edit().putString("rid", it).apply() }
 
-    private fun bgd(c: Int, r: Int = 16, stroke: Int = 0, oval: Boolean = false) = GradientDrawable().apply {
-        if (oval) shape = GradientDrawable.OVAL else cornerRadius = dp(r).toFloat()
-        orientation = GradientDrawable.Orientation.TOP_BOTTOM
-        setColors(intArrayOf(Color.argb(42, 255, 255, 255), c))
-        setStroke(dp(if (stroke != 0) 2 else 1), if (stroke != 0) stroke else Color.argb(72, 255, 255, 255))
+    /** Flat rounded rectangle / oval. Accent fills use the theme gradient when it has one (INS). */
+    private fun solid(c: Int, rDp: Int, oval: Boolean = false, ringColor: Int = 0): GradientDrawable {
+        val g = th.grad
+        return GradientDrawable().apply {
+            if (oval) shape = GradientDrawable.OVAL else cornerRadius = dp(rDp).toFloat()
+            if (g != null && c == ac) {
+                orientation = GradientDrawable.Orientation.LEFT_RIGHT
+                setColors(g.map { Color.parseColor(it) }.toIntArray())
+            } else setColor(c)
+            if (ringColor != 0) setStroke(dp(if (ringColor == ac) 2 else 1), ringColor)
+        }
+    }
+
+    /**
+     * Surface background. Glass themes get real liquid-glass surfaces,
+     * flat themes (Spotify, Yandex Music, INS, DotiFy) get flat app-like surfaces.
+     */
+    private fun bgd(c: Int, r: Int = 16, stroke: Int = 0, oval: Boolean = false): Drawable {
+        if (r <= 6) return solid(c, r)
+        val ringColor = if (stroke != 0 && (stroke == ac || Color.alpha(stroke) >= 100)) stroke else 0
+        val rr = if (r in 12..40) (r * th.rs).toInt().coerceAtLeast(6) else r
+        if (!th.glass) return solid(c, rr, oval, stroke)
+        val accentFill = c == ac
+        val tint = if (accentFill) Color.argb(215, Color.red(c), Color.green(c), Color.blue(c)) else c
+        return GlassDrawable(tint, dp(rr).toFloat(), oval, ringColor, resources.displayMetrics.density, accentFill)
+    }
+
+    private fun autoInk(c: Int): Int {
+        val l = (0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)) / 255f
+        return if (l > 0.62f) Color.parseColor("#0B0F14") else Color.WHITE
+    }
+
+    private fun frameBackground(): Drawable {
+        val g = th.grad
+        return when {
+            g != null -> GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(blend(bg, Color.parseColor(g[0]), 0.26f), bg, blend(bg, Color.parseColor(g[2]), 0.20f)))
+            th.glass -> GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(bg, blend(bg, ac, 0.13f), bg))
+            th.tint > 0f -> GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(blend(bg, ac, th.tint), bg, bg))
+            else -> ColorDrawable(bg)
+        }
     }
     private fun localized(s: String): String {
         val lang = prefs.getString("language", "ru") ?: "ru"
@@ -191,21 +241,12 @@ class MainActivity : Activity() {
         text = localized(s)
         textSize = size
         setTextColor(color)
-        val family = when (prefs.getInt("accent", 0)) {
-            0 -> "sans-serif-medium"       // Spotify
-            1 -> "sans-serif-rounded"      // DotiFy
-            2 -> "sans-serif"              // Yandex Music
-            3 -> "sans-serif"              // INS
-            4 -> "sans-serif-light"        // Ocean
-            else -> "sans-serif"
-        }
-        setTypeface(Typeface.create(family, if (bold) Typeface.BOLD else Typeface.NORMAL))
+        setTypeface(Typeface.create(th.font, if (bold) Typeface.BOLD else Typeface.NORMAL))
     }
     private fun pill(s: String, filled: Boolean = false, f: () -> Unit) =
-        text(s, 14f, if (filled) Color.WHITE else tx, true).apply {
+        text(s, 14f, if (filled) ink else tx, true).apply {
             gravity = Gravity.CENTER; setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = bgd(if (filled) ac else card, 14)
-            elevation = dp(2).toFloat()
+            background = bgd(if (filled) ac else card, if (th.pillRound) 99 else 14)
             setOnClickListener { f() }
         }
     private fun LinearLayout.put(v: View, top: Int = 12, w: Float = 0f) =
@@ -217,32 +258,32 @@ class MainActivity : Activity() {
             (web!!.parent as? ViewGroup)?.removeView(web); web!!.destroy(); web = null
             if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) ProxyController.getInstance().clearProxyOverride({ it.run() }, {})
         }
-        val th = themes[prefs.getInt("accent", 0).coerceIn(themes.indices)]
-        // Vortex uses a consistent dark glass surface; each preset changes the accent and atmosphere.
+        th = themes[prefs.getInt("accent", 0).coerceIn(themes.indices)]
         bg = prefs.getString("custom_bg", null)?.let { runCatching { Color.parseColor(it) }.getOrNull() }
             ?: Color.parseColor(th.b)
         val rawCard = Color.parseColor(th.c)
-        card = Color.argb(142, Color.red(rawCard), Color.green(rawCard), Color.blue(rawCard))
-        tx = Color.parseColor("#F2F4F8")
-        dim = Color.parseColor("#929AAA")
-        ac = prefs.getString("custom_accent", null)?.let { runCatching { Color.parseColor(it) }.getOrNull() }
-            ?: Color.parseColor(th.a)
+        card = if (th.glass) Color.argb(128, Color.red(rawCard), Color.green(rawCard), Color.blue(rawCard)) else rawCard
+        tx = Color.parseColor(th.tx)
+        dim = Color.parseColor(th.dm)
+        val customAc = prefs.getString("custom_accent", null)?.let { runCatching { Color.parseColor(it) }.getOrNull() }
+        ac = customAc ?: Color.parseColor(th.a)
+        ink = (if (customAc == null) th.ink else null)?.let { Color.parseColor(it) } ?: autoInk(ac)
         btnOff = ac
-        btnOn = Color.parseColor("#1FA971")
+        btnOn = ac
         window.decorView.systemUiVisibility = 0
         val body: View = when (tab) { 0 -> page { mainPage(it) }; 1 -> morePage(); else -> page { settingsPage(it) } }
         (body.parent as? ViewGroup)?.removeView(body)
         if (shown != tab) { shown = tab; body.alpha = 0f; body.animate().alpha(1f).setDuration(180) }
         val bar = LinearLayout(this).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(178, Color.red(rawCard), Color.green(rawCard), Color.blue(rawCard)),
-                    Color.argb(218, Color.red(rawCard), Color.green(rawCard), Color.blue(rawCard)))).apply {
-                cornerRadius = dp(26).toFloat()
-                setStroke(dp(1), Color.argb(95, 255, 255, 255))
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            if (th.glass) {
+                background = GlassDrawable(Color.argb(104, Color.red(rawCard), Color.green(rawCard), Color.blue(rawCard)),
+                    dp(30).toFloat(), false, 0, resources.displayMetrics.density, false)
+                elevation = dp(16).toFloat()
+                tag = "liquid-glass"
+            } else {
+                background = ColorDrawable(rawCard)
             }
-            elevation = dp(18).toFloat()
-            tag = "liquid-glass"
-            setPadding(dp(8), dp(6), dp(8), dp(6))
         }
         val lang = prefs.getString("language", "ru") ?: "ru"
         val nav = when (lang) {
@@ -251,26 +292,31 @@ class MainActivity : Activity() {
             else -> listOf("🛡  VPN", "✨  Ещё", "⚙  Настройки")
         }
         nav.forEachIndexed { i, n ->
-            bar.addView(text(n, 15f, if (tab == i) ac else dim, tab == i).apply {
+            val sel = tab == i
+            bar.addView(text(n, 15f, if (sel) (if (th.glass) ac else tx) else dim, sel).apply {
                 gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(12))
-                if (tab == i) background = bgd(Color.argb(38, Color.red(ac), Color.green(ac), Color.blue(ac)), 14)
+                if (sel && th.glass) background = bgd(Color.argb(60, Color.red(ac), Color.green(ac), Color.blue(ac)), 22)
                 setOnClickListener { tab = i; build() }
             }, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        val shell = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; fitsSystemWindows = true
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(bg, blend(bg, ac, 0.13f), bg))
-            addView(body, LinearLayout.LayoutParams(-1, 0, 1f)); addView(bar)
+        // The bar floats over the content so the blur has something to blur.
+        val shell = FrameLayout(this).apply {
+            fitsSystemWindows = true
+            addView(body, FrameLayout.LayoutParams(-1, -1))
+            addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+                if (th.glass) setMargins(dp(14), 0, dp(14), dp(10))
+            })
         }
-        val frame = android.widget.FrameLayout(this).apply {
-            addView(shell, android.widget.FrameLayout.LayoutParams(-1, -1))
+        val frame = FrameLayout(this).apply {
+            background = frameBackground()
             val activeTheme = prefs.getInt("accent", 0)
-            if (activeTheme == 8 && prefs.getBoolean("winter_unlocked", false)) {
-                addView(SnowOverlay(this@MainActivity), android.widget.FrameLayout.LayoutParams(-1, -1))
-            } else if (activeTheme != 9) {
-                addView(ParticleOverlay(this@MainActivity, ac), android.widget.FrameLayout.LayoutParams(-1, -1))
+            val winter = activeTheme == 8 && prefs.getBoolean("winter_unlocked", false)
+            if (th.glass) addView(OrbOverlay(this@MainActivity, ac), FrameLayout.LayoutParams(-1, -1))
+            if (!winter && activeTheme != 9 && th.fx) {
+                addView(ParticleOverlay(this@MainActivity, ac), FrameLayout.LayoutParams(-1, -1))
             }
+            addView(shell, FrameLayout.LayoutParams(-1, -1))
+            if (winter) addView(SnowOverlay(this@MainActivity), FrameLayout.LayoutParams(-1, -1))
         }
         setContentView(frame)
         installLiquidGlass(frame)
@@ -284,7 +330,7 @@ class MainActivity : Activity() {
             (Color.blue(base) * (1f-a) + Color.blue(tint) * a).toInt())
     }
 
-    /** Adds a real sampled-backdrop blur behind drawable-backed surfaces. */
+    /** Puts a real sampled-backdrop blur behind views tagged "liquid-glass" (the floating nav bar). */
     private fun installLiquidGlass(root: ViewGroup) {
         val decor = window.decorView as ViewGroup
         fun visit(group: ViewGroup) {
@@ -293,30 +339,26 @@ class MainActivity : Activity() {
                 val child = group.getChildAt(index)
                 if (child is ViewGroup) visit(child)
                 val shape = child.background
-                if (shape is GradientDrawable && child.tag == "liquid-glass" && child !is BlurView && child.parent === group) {
+                if (shape is GlassDrawable && child.tag == "liquid-glass" && child !is BlurView && child.parent === group) {
                     val params = child.layoutParams
                     val wrapper = FrameLayout(this).apply {
                         clipToOutline = true
-                        background = (shape.constantState?.newDrawable()?.mutate() as? GradientDrawable)
-                            ?.apply { setColor(Color.TRANSPARENT); setStroke(0, Color.TRANSPARENT) }
-                            ?: GradientDrawable().apply { cornerRadius = dp(18).toFloat() }
+                        outlineProvider = object : ViewOutlineProvider() {
+                            override fun getOutline(view: View, outline: Outline) {
+                                shape.outlineFor(view.width, view.height, outline)
+                            }
+                        }
                         elevation = child.elevation
                     }
                     val blur = BlurView(this).apply {
                         setupWith(decor)
                             .setFrameClearDrawable(ColorDrawable(Color.TRANSPARENT))
-                            .setBlurRadius(17f)
+                            .setBlurRadius(20f)
                             .setBlurAutoUpdate(true)
-                        setOverlayColor(Color.argb(34, 255, 255, 255))
-                        clipToOutline = true
+                        setOverlayColor(Color.argb(30, 255, 255, 255))
                     }
                     wrapper.addView(blur, FrameLayout.LayoutParams(-1, -1))
-                    child.background = (shape.constantState?.newDrawable()?.mutate() as? GradientDrawable)
-                        ?.apply { setAlpha(154) } ?: shape
-                    if (child.layoutParams is ViewGroup.MarginLayoutParams) {
-                        val old = child.layoutParams as ViewGroup.MarginLayoutParams
-                        wrapper.layoutParams = ViewGroup.MarginLayoutParams(old)
-                    }
+                    child.elevation = 0f
                     group.removeViewAt(index)
                     wrapper.addView(child, FrameLayout.LayoutParams(-1, -1))
                     group.addView(wrapper, index, params)
@@ -343,7 +385,9 @@ class MainActivity : Activity() {
     }
 
     private fun page(f: (LinearLayout) -> Unit) = ScrollView(this).apply {
-        addView(LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(24)); f(this) })
+        clipToPadding = false
+        isVerticalScrollBarEnabled = false
+        addView(LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(96)); f(this) })
     }
 
     private fun morePage(): View {
@@ -351,7 +395,11 @@ class MainActivity : Activity() {
         (sub.parent as? ViewGroup)?.removeView(sub)
         val chips = LinearLayout(this).apply { setPadding(dp(20), dp(12), dp(14), dp(8)) }
         listOf("Telegram", "Пинг").forEachIndexed { i, n -> chips.put(pill(n, more == i) { more = i; build() }, 0, 1f) }
-        return LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(chips); addView(sub, LinearLayout.LayoutParams(-1, 0, 1f)) }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, dp(if (more == 0) 78 else 0))
+            addView(chips); addView(sub, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
     }
 
     private fun pingPage(): View {
@@ -440,17 +488,18 @@ class MainActivity : Activity() {
     private fun mainPage(col: LinearLayout) {
         val on = TunnelService.connected
         col.put(text("Vortex", 22f, tx, true), 0)
-        val power = text(if (on) "Отключить" else "Подключить", 17f, Color.WHITE, true).apply {
-            gravity = Gravity.CENTER; elevation = dp(10).toFloat()
-            background = bgd(if (on) btnOn else btnOff, oval = true)
-            tag = "liquid-glass"
+        // OFF: dark glass circle with an accent ring. ON: filled with the accent.
+        val power = text(if (on) "Отключить" else "Подключить", 17f, if (on) ink else tx, true).apply {
+            gravity = Gravity.CENTER; elevation = dp(if (th.glass) 12 else 6).toFloat()
+            background = if (on) bgd(ac, 85, oval = true) else bgd(card, 85, ac, oval = true)
+            if (Build.VERSION.SDK_INT >= 28) { outlineSpotShadowColor = ac; outlineAmbientShadowColor = ac }
             setOnClickListener { note = null; performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); toggle() }
         }
         val powerStage = FrameLayout(this).apply {
             clipChildren = false; clipToPadding = false
             addView(power, FrameLayout.LayoutParams(dp(170), dp(170), Gravity.CENTER))
             if (prefs.getInt("accent", 0) == 9 && prefs.getBoolean("mogg_unlocked", false)) {
-                addView(OuroborosOverlay(this@MainActivity), FrameLayout.LayoutParams(-1, -1))
+                addView(OuroborosOverlay(this@MainActivity, on), FrameLayout.LayoutParams(-1, -1))
             }
         }
         col.addView(powerStage, LinearLayout.LayoutParams(dp(230), dp(230)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(16) })
@@ -805,7 +854,27 @@ class MainActivity : Activity() {
     }
 }
 
-class Th(val n: String, val a: String, val b: String, val c: String)
+/**
+ * @param glass  true = liquid-glass surfaces, false = flat app-like surfaces
+ * @param rs     corner radius scale for cards/buttons
+ * @param pillRound  fully rounded (capsule) buttons, like Spotify
+ * @param ink    text colour on accent-filled controls (null = picked automatically)
+ * @param tint   flat themes only: how strongly the accent tints the top of the screen
+ * @param grad   optional gradient used for accent-filled controls (Instagram)
+ */
+class Th(
+    val n: String, val a: String, val b: String, val c: String,
+    val glass: Boolean = true,
+    val rs: Float = 1.2f,
+    val pillRound: Boolean = false,
+    val tx: String = "#F2F4F8",
+    val dm: String = "#929AAA",
+    val ink: String? = null,
+    val font: String = "sans-serif",
+    val fx: Boolean = true,
+    val tint: Float = 0f,
+    val grad: List<String>? = null
+)
 
 
 private class ParticleOverlay(context: android.content.Context, accent: Int) : View(context) {
@@ -843,50 +912,6 @@ private class ParticleOverlay(context: android.content.Context, accent: Int) : V
     }
     override fun onAttachedToWindow() { super.onAttachedToWindow(); isClickable = false; isFocusable = false; choreographer.postFrameCallback(callback) }
     override fun onDetachedFromWindow() { choreographer.removeFrameCallback(callback); lastFrame = 0L; super.onDetachedFromWindow() }
-}
-
-private class OuroborosOverlay(context: android.content.Context) : View(context) {
-    private val bodyPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE; style = android.graphics.Paint.Style.STROKE; strokeCap = android.graphics.Paint.Cap.ROUND
-        strokeWidth = context.resources.displayMetrics.density * 4.2f; alpha = 225
-    }
-    private val headPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = android.graphics.Paint.Style.FILL }
-    private val detailPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; style = android.graphics.Paint.Style.FILL }
-    private var angle = 0f
-    private var lastFrame = 0L
-    private val choreographer by lazy { android.view.Choreographer.getInstance() }
-    private val callback = object : android.view.Choreographer.FrameCallback {
-        override fun doFrame(frameTimeNanos: Long) {
-            if (!isAttachedToWindow || visibility != VISIBLE) return
-            val dt = if (lastFrame == 0L) 0f else ((frameTimeNanos - lastFrame) / 1e9f).coerceIn(0f, .05f)
-            lastFrame = frameTimeNanos
-            angle = (angle + dt * 38f) % 360f
-            invalidate()
-            choreographer.postFrameCallback(this)
-        }
-    }
-    override fun onDraw(canvas: android.graphics.Canvas) {
-        super.onDraw(canvas)
-        val d = resources.displayMetrics.density
-        val cx = width / 2f; val cy = height / 2f
-        val radius = 101f * d
-        canvas.drawCircle(cx, cy, radius, bodyPaint)
-        val rad = Math.toRadians(angle.toDouble())
-        val hx = cx + kotlin.math.cos(rad).toFloat() * radius
-        val hy = cy + kotlin.math.sin(rad).toFloat() * radius
-        canvas.save()
-        canvas.rotate(angle + 90f, hx, hy)
-        canvas.drawOval(hx - 7f*d, hy - 11f*d, hx + 7f*d, hy + 11f*d, headPaint)
-        canvas.drawCircle(hx - 3f*d, hy - 2f*d, 1.15f*d, detailPaint)
-        canvas.drawCircle(hx + 3f*d, hy - 2f*d, 1.15f*d, detailPaint)
-        val tailX = cx + kotlin.math.cos(rad + Math.PI * .22).toFloat() * radius
-        val tailY = cy + kotlin.math.sin(rad + Math.PI * .22).toFloat() * radius
-        canvas.drawLine(hx, hy, tailX, tailY, bodyPaint)
-        canvas.restore()
-    }
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); isClickable = false; isFocusable = false; choreographer.postFrameCallback(callback) }
-    override fun onDetachedFromWindow() { choreographer.removeFrameCallback(callback); lastFrame = 0L; super.onDetachedFromWindow() }
-    override fun onTouchEvent(event: android.view.MotionEvent?) = false
 }
 
 private class SnowOverlay(context: android.content.Context) : View(context) {
