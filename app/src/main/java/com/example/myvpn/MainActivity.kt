@@ -29,9 +29,12 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.ProxyConfig
@@ -80,6 +83,10 @@ class MainActivity : Activity(), SensorEventListener {
     private var tiltY = 0f
     private var glareAnim: ValueAnimator? = null
     private val sensors by lazy { getSystemService(SENSOR_SERVICE) as SensorManager }
+
+    // Tab switch animation: which way the new page slides in from, and whether to stagger its cards.
+    private var slideDir = 1
+    private var enterAnim = false
 
     private val themes = listOf(
         // Spotify: #121212 + #181818, green capsule buttons with black text, green tint at the top
@@ -156,7 +163,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
     @Deprecated("") override fun onBackPressed() {
         if (tab == 1 && more == 0 && web?.canGoBack() == true) web?.goBack()
-        else if (tab != 0) { tab = 0; build() } else super.onBackPressed()
+        else if (tab != 0) { slideDir = -1; tab = 0; build() } else super.onBackPressed()
     }
 
     // Phone tilt moves the specular highlight on every glass surface.
@@ -249,6 +256,39 @@ class MainActivity : Activity(), SensorEventListener {
             else -> ColorDrawable(bg)
         }
     }
+
+    /** Colours of the blobs floating behind the glass, taken from the theme. */
+    private fun blobPalette(): IntArray {
+        val g = th.grad
+        if (g != null) {
+            val c0 = Color.parseColor(g[0])
+            val c1 = Color.parseColor(g[1])
+            val c2 = Color.parseColor(g[2])
+            return intArrayOf(c0, c1, c2, blend(c0, c2, 0.5f), c1)
+        }
+        val hsv = FloatArray(3)
+        Color.colorToHSV(ac, hsv)
+        val grey = hsv[1] < 0.18f
+        val hues = if (grey) floatArrayOf(215f, 262f, 190f, 300f, 235f)
+            else floatArrayOf(hsv[0], (hsv[0] + 38f) % 360f, (hsv[0] + 322f) % 360f, (hsv[0] + 170f) % 360f, (hsv[0] + 95f) % 360f)
+        val s = if (grey) 0.38f else 0.62f
+        val v = if (grey) 0.48f else 0.62f
+        return IntArray(5) { Color.HSVToColor(floatArrayOf(hues[it], s, v)) }
+    }
+
+    /** Soft press feedback: shrinks a little under the finger and springs back. */
+    private fun press(v: View) {
+        v.setOnTouchListener { view, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> view.animate().scaleX(0.96f).scaleY(0.96f).setDuration(110)
+                    .setInterpolator(DecelerateInterpolator()).start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.animate().scaleX(1f).scaleY(1f).setDuration(300)
+                    .setInterpolator(OvershootInterpolator(2.4f)).start()
+            }
+            false
+        }
+    }
+
     private fun localized(s: String): String {
         val lang = prefs.getString("language", "ru") ?: "ru"
         if (lang == "ru") return s
@@ -317,6 +357,7 @@ class MainActivity : Activity(), SensorEventListener {
             gravity = Gravity.CENTER; setPadding(dp(14), dp(12), dp(14), dp(12))
             background = bgd(if (filled) ac else card, if (th.pillRound) 99 else 14)
             setOnClickListener { f() }
+            press(this)
         }
     private fun LinearLayout.put(v: View, top: Int = 12, w: Float = 0f) =
         addView(v, LinearLayout.LayoutParams(if (w > 0) 0 else -1, -2, w).apply { topMargin = dp(top); if (w > 0) marginEnd = dp(6) })
@@ -324,6 +365,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun build() {
         saveUa(); h2.removeCallbacksAndMessages(null)
         glassList.clear()
+        enterAnim = shown != tab
         if (!TunnelService.connected && web != null) {
             (web!!.parent as? ViewGroup)?.removeView(web); web!!.destroy(); web = null
             if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) ProxyController.getInstance().clearProxyOverride({ it.run() }, {})
@@ -332,7 +374,7 @@ class MainActivity : Activity(), SensorEventListener {
         bg = prefs.getString("custom_bg", null)?.let { runCatching { Color.parseColor(it) }.getOrNull() }
             ?: Color.parseColor(th.b)
         val rawCard = Color.parseColor(th.c)
-        card = if (th.glass) Color.argb(128, Color.red(rawCard), Color.green(rawCard), Color.blue(rawCard)) else rawCard
+        card = if (th.glass) Color.argb(96, Color.red(rawCard), Color.green(rawCard), Color.blue(rawCard)) else rawCard
         tx = Color.parseColor(th.tx)
         dim = Color.parseColor(th.dm)
         val customAc = prefs.getString("custom_accent", null)?.let { runCatching { Color.parseColor(it) }.getOrNull() }
@@ -343,12 +385,57 @@ class MainActivity : Activity(), SensorEventListener {
         window.decorView.systemUiVisibility = 0
         val body: View = when (tab) { 0 -> page { mainPage(it) }; 1 -> morePage(); else -> page { settingsPage(it) } }
         (body.parent as? ViewGroup)?.removeView(body)
-        if (shown != tab) { shown = tab; body.alpha = 0f; body.animate().alpha(1f).setDuration(180) }
-        val bar = LinearLayout(this).apply {
+        if (shown != tab) {
+            shown = tab
+            body.alpha = 0f
+            body.translationX = slideDir * dp(30).toFloat()
+            body.animate().alpha(1f).translationX(0f).setDuration(300).setInterpolator(DecelerateInterpolator(1.6f))
+        }
+
+        val lang = prefs.getString("language", "ru") ?: "ru"
+        val nav = when (lang) {
+            "en" -> listOf("🛡  VPN", "✨  More", "⚙  Settings")
+            "nl" -> listOf("🛡  VPN", "✨  Meer", "⚙  Instellingen")
+            else -> listOf("🛡  VPN", "✨  Ещё", "⚙  Настройки")
+        }
+        val selColor = if (th.glass) ac else tx
+        val labels = ArrayList<TextView>()
+        val labelRow = LinearLayout(this)
+        nav.forEachIndexed { i, n ->
+            val lbl = text(n, 15f, if (tab == i) selColor else dim, tab == i).apply {
+                gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(12))
+            }
+            labels.add(lbl)
+            labelRow.addView(lbl, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        // The glass lens that sits under the active tab and follows your finger.
+        val lensView = View(this).apply {
+            background = if (th.glass) {
+                GlassDrawable(Color.argb(84, Color.red(ac), Color.green(ac), Color.blue(ac)), dp(24).toFloat(), false, 0,
+                    resources.displayMetrics.density, true, false).also {
+                    it.tilt(tiltX, tiltY)
+                    glassList.add(it)
+                }
+            } else solid(Color.argb(40, 255, 255, 255), 24)
+        }
+        val bar = SlideBar(this).apply {
             setPadding(dp(6), dp(6), dp(6), dp(6))
+            tabs = nav.size
+            current = tab
+            this.lens = lensView
+            onHover = { idx -> labels.forEachIndexed { j, t -> t.setTextColor(if (j == idx) selColor else dim) } }
+            onSelect = { idx ->
+                if (idx != tab) {
+                    slideDir = if (idx > tab) 1 else -1
+                    tab = idx
+                    build()
+                }
+            }
+            addView(lensView, FrameLayout.LayoutParams(0, -1))
+            addView(labelRow, FrameLayout.LayoutParams(-1, -2))
             if (th.glass) {
-                val barGlass = GlassDrawable(Color.argb(104, Color.red(rawCard), Color.green(rawCard), Color.blue(rawCard)),
-                    dp(30).toFloat(), false, 0, resources.displayMetrics.density, false)
+                val barGlass = GlassDrawable(Color.argb(70, Color.red(rawCard), Color.green(rawCard), Color.blue(rawCard)),
+                    dp(30).toFloat(), false, 0, resources.displayMetrics.density, false, false)
                 barGlass.tilt(tiltX, tiltY)
                 glassList.add(barGlass)
                 background = barGlass
@@ -357,20 +444,6 @@ class MainActivity : Activity(), SensorEventListener {
             } else {
                 background = ColorDrawable(rawCard)
             }
-        }
-        val lang = prefs.getString("language", "ru") ?: "ru"
-        val nav = when (lang) {
-            "en" -> listOf("🛡  VPN", "✨  More", "⚙  Settings")
-            "nl" -> listOf("🛡  VPN", "✨  Meer", "⚙  Instellingen")
-            else -> listOf("🛡  VPN", "✨  Ещё", "⚙  Настройки")
-        }
-        nav.forEachIndexed { i, n ->
-            val sel = tab == i
-            bar.addView(text(n, 15f, if (sel) (if (th.glass) ac else tx) else dim, sel).apply {
-                gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(12))
-                if (sel && th.glass) background = bgd(Color.argb(60, Color.red(ac), Color.green(ac), Color.blue(ac)), 22)
-                setOnClickListener { tab = i; build() }
-            }, LinearLayout.LayoutParams(0, -2, 1f))
         }
         // The bar floats over the content so the blur has something to blur.
         val shell = FrameLayout(this).apply {
@@ -385,10 +458,9 @@ class MainActivity : Activity(), SensorEventListener {
             val activeTheme = prefs.getInt("accent", 0)
             val winter = activeTheme == 8 && prefs.getBoolean("winter_unlocked", false)
             if (th.glass) {
-                val g = th.grad
-                val o1 = if (g != null) Color.parseColor(g[0]) else ac
-                val o2 = if (g != null) Color.parseColor(g[2]) else ac
-                addView(OrbOverlay(this@MainActivity, o1, o2), FrameLayout.LayoutParams(-1, -1))
+                addView(BlobOverlay(this@MainActivity, blobPalette(), frameBackground()) {
+                    for (g in glassList) g.invalidateSelf()
+                }, FrameLayout.LayoutParams(-1, -1))
             }
             if (!winter && activeTheme != 9 && th.fx) {
                 val fxView: View = if (th.fxKind == "dots") ParticleOverlay(this@MainActivity, ac)
@@ -467,7 +539,22 @@ class MainActivity : Activity(), SensorEventListener {
     private fun page(f: (LinearLayout) -> Unit) = ScrollView(this).apply {
         clipToPadding = false
         isVerticalScrollBarEnabled = false
-        addView(LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(96)); f(this) })
+        val col = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(96)); f(this)
+        }
+        addView(col)
+        // Cards float in one after another when you open a tab.
+        if (enterAnim) {
+            for (i in 0 until col.childCount) {
+                val c = col.getChildAt(i)
+                c.alpha = 0f
+                c.translationY = dp(18).toFloat()
+                c.animate().alpha(1f).translationY(0f)
+                    .setStartDelay(60L + minOf(i, 14) * 28L)
+                    .setDuration(340)
+                    .setInterpolator(DecelerateInterpolator(1.8f))
+            }
+        }
     }
 
     private fun morePage(): View {
@@ -504,6 +591,7 @@ class MainActivity : Activity(), SensorEventListener {
                 val r = LinearLayout(this).apply {
                     gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14)); background = bgd(card, 14)
                     setOnClickListener { tvs[n]?.text = "…"; probe(n, u) }
+                    press(this)
                 }
                 val p = text("", 14f, dim, true); setPing(p, svcMs[n]); tvs[n] = p
                 r.addView(text(n, 15f, tx), LinearLayout.LayoutParams(0, -2, 1f)); r.addView(p)
@@ -557,6 +645,7 @@ class MainActivity : Activity(), SensorEventListener {
                     runOnUiThread { ip.text = r ?: "не удалось" }
                 }
             }
+            press(this)
         }, 12)
     }
 
@@ -634,6 +723,7 @@ class MainActivity : Activity(), SensorEventListener {
                 background = bgd(card, 14, if (i == selected) ac else 0)
                 setOnClickListener { selected = i; save(); build() }
                 setOnLongClickListener { confirmDeleteServer(i); true }
+                press(this)
             }
             r.addView(text(srv(l)?.name ?: "?", 15f, tx, i == selected), LinearLayout.LayoutParams(0, -2, 1f))
             val p = text("", 13f, dim, true); setPing(p, pingMs[l]); pingTv[l] = p; r.addView(p)
@@ -760,6 +850,7 @@ class MainActivity : Activity(), SensorEventListener {
                     setPadding(dp(14), dp(12), dp(14), dp(12))
                     background = bgd(card, 16, if (prefs.getInt("accent", 0) == i) ac else Color.argb(45, 255, 255, 255))
                     setOnClickListener { prefs.edit().putInt("accent", i).apply(); build() }
+                    press(this)
                 }
                 row.addView(View(this).apply { background = bgd(Color.parseColor(t.a), oval = true) }, LinearLayout.LayoutParams(dp(28), dp(28)))
                 row.addView(text(t.n, 15f, tx, true), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) })
