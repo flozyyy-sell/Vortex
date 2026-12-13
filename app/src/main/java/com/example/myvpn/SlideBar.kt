@@ -5,11 +5,13 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 
 /**
- * Bottom tab bar you can press and hold: a glass lens grows under the finger and follows it
- * across the tabs, and the tab you let go on opens (a plain tap works the same way).
+ * Bottom tab bar you can press and hold: a glass bubble grows under the finger, follows it
+ * across the tabs, and when you let go it springs into the tab you stopped on and stays there.
+ * A plain tap works the same way.
  *
  * Children are only drawn, never clicked: this view takes every touch itself.
  */
@@ -79,12 +81,13 @@ class SlideBar(context: Context) : FrameLayout(context) {
             return
         }
         l.animate().cancel()
+        // the bubble springs into place with a little overshoot, then the tab opens
         l.animate()
             .translationX(idx * cellW())
             .scaleX(1f)
             .scaleY(1f)
-            .setDuration(190)
-            .setInterpolator(DecelerateInterpolator(1.6f))
+            .setDuration(280)
+            .setInterpolator(OvershootInterpolator(1.5f))
             .withEndAction {
                 if (select && idx != current) onSelect(idx)
             }
@@ -98,10 +101,11 @@ class SlideBar(context: Context) : FrameLayout(context) {
                 hover = current
                 lens?.let { l ->
                     l.animate().cancel()
+                    // the bubble swells while you hold it
                     l.animate()
-                        .scaleX(1.1f)
-                        .scaleY(1.16f)
-                        .setDuration(150)
+                        .scaleX(1.12f)
+                        .scaleY(1.2f)
+                        .setDuration(170)
                         .setInterpolator(DecelerateInterpolator())
                         .start()
                 }
