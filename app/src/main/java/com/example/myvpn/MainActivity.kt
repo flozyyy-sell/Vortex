@@ -72,7 +72,7 @@ class MainActivity : Activity() {
     private var bg = 0; private var card = 0; private var tx = 0; private var dim = 0; private var ac = 0; private var ink = 0
     private var th: Th = Th("", "#FFFFFF", "#000000", "#111111")
 
-    // Every glass surface of the current screen; the backdrop animation asks them to redraw.
+    // Every glass surface of the current screen.
     private val glassList = ArrayList<GlassDrawable>()
 
     // Tab switch animation: which way the new page slides in from, and whether to stagger its cards.
@@ -208,25 +208,6 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Colours of the blobs floating behind the glass, taken from the theme. */
-    private fun blobPalette(): IntArray {
-        val g = th.grad
-        if (g != null) {
-            val c0 = Color.parseColor(g[0])
-            val c1 = Color.parseColor(g[1])
-            val c2 = Color.parseColor(g[2])
-            return intArrayOf(c0, c1, c2, blend(c0, c2, 0.5f), c1)
-        }
-        val hsv = FloatArray(3)
-        Color.colorToHSV(ac, hsv)
-        val grey = hsv[1] < 0.18f
-        val hues = if (grey) floatArrayOf(215f, 262f, 190f, 300f, 235f)
-            else floatArrayOf(hsv[0], (hsv[0] + 38f) % 360f, (hsv[0] + 322f) % 360f, (hsv[0] + 170f) % 360f, (hsv[0] + 95f) % 360f)
-        val s = if (grey) 0.38f else 0.62f
-        val v = if (grey) 0.44f else 0.52f
-        return IntArray(5) { Color.HSVToColor(floatArrayOf(hues[it], s, v)) }
-    }
-
     /** Soft press feedback: shrinks a little under the finger and springs back. */
     private fun press(v: View) {
         v.setOnTouchListener { view, ev ->
@@ -322,6 +303,7 @@ class MainActivity : Activity() {
     private fun build() {
         saveUa(); h2.removeCallbacksAndMessages(null)
         glassList.clear()
+        GlassBackdrop.bitmap = null
         enterAnim = shown != tab
         if (!TunnelService.connected && web != null) {
             (web!!.parent as? ViewGroup)?.removeView(web); web!!.destroy(); web = null
@@ -331,8 +313,8 @@ class MainActivity : Activity() {
         bg = prefs.getString("custom_bg", null)?.let { runCatching { Color.parseColor(it) }.getOrNull() }
             ?: Color.parseColor(th.b)
         val rawCard = Color.parseColor(th.c)
-        // Glass cards are barely tinted: the frosted backdrop and the white veil do the work.
-        card = if (th.glass) Color.argb(40, Color.red(rawCard), Color.green(rawCard), Color.blue(rawCard)) else rawCard
+        // Glass cards are barely tinted: the white veil and the rim do the work.
+        card = if (th.glass) Color.argb(56, Color.red(rawCard), Color.green(rawCard), Color.blue(rawCard)) else rawCard
         tx = Color.parseColor(th.tx)
         dim = Color.parseColor(th.dm)
         val customAc = prefs.getString("custom_accent", null)?.let { runCatching { Color.parseColor(it) }.getOrNull() }
@@ -366,12 +348,15 @@ class MainActivity : Activity() {
             labels.add(lbl)
             labelRow.addView(lbl, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        // The glass lens that sits under the active tab and follows your finger.
+        // The bubble under the active tab: a frosted glass capsule that follows your finger
+        // while you hold the bar and stays under the tab you let go on.
         val lensView = View(this).apply {
             background = if (th.glass) {
-                GlassDrawable(Color.argb(84, Color.red(ac), Color.green(ac), Color.blue(ac)), dp(24).toFloat(), false, 0,
-                    resources.displayMetrics.density, true, false).also { glassList.add(it) }
-            } else solid(Color.argb(40, 255, 255, 255), 24)
+                GlassDrawable(
+                    Color.argb(104, (255 + Color.red(ac)) / 2, (255 + Color.green(ac)) / 2, (255 + Color.blue(ac)) / 2),
+                    dp(24).toFloat(), false, 0, resources.displayMetrics.density, true, false
+                ).also { glassList.add(it) }
+            } else solid(Color.argb(52, 255, 255, 255), 24)
         }
         val bar = SlideBar(this).apply {
             setPadding(dp(6), dp(6), dp(6), dp(6))
@@ -412,11 +397,6 @@ class MainActivity : Activity() {
             background = frameBackground()
             val activeTheme = prefs.getInt("accent", 0)
             val winter = activeTheme == 8 && prefs.getBoolean("winter_unlocked", false)
-            if (th.glass) {
-                addView(BlobOverlay(this@MainActivity, blobPalette(), frameBackground()) {
-                    for (g in glassList) g.invalidateSelf()
-                }, FrameLayout.LayoutParams(-1, -1))
-            }
             if (!winter && activeTheme != 9 && th.fx) {
                 val fxView: View = if (th.fxKind == "dots") ParticleOverlay(this@MainActivity, ac)
                     else FxOverlay(this@MainActivity, th.fxKind, ac)
