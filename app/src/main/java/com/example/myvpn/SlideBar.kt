@@ -22,6 +22,7 @@ class SlideBar(context: Context) : FrameLayout(context) {
     /** Asked every time before a vibration, so the setting applies instantly. */
     var haptics: () -> Boolean = { true }
     private var hover = -1
+    private var lensSized = false
 
     private fun cellW(): Float = (width - paddingLeft - paddingRight) / tabs.toFloat()
 
@@ -31,13 +32,23 @@ class SlideBar(context: Context) : FrameLayout(context) {
         return ((x - paddingLeft) / cw).toInt().coerceIn(0, tabs - 1)
     }
 
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        // The lens is a plain View. With match_parent inside a wrap_content chain it would grow to
+        // the whole screen and drag the bar with it. Until the real bar height is known it measures 0.
+        if (!lensSized) lens?.layoutParams?.height = 0
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         super.onSizeChanged(w, h, ow, oh)
         val l = lens ?: return
         val cw = cellW().toInt()
+        val ch = h - paddingTop - paddingBottom
         val lp = l.layoutParams
-        if (cw > 0 && lp.width != cw) {
+        if (cw > 0 && ch > 0 && (lp.width != cw || lp.height != ch)) {
             lp.width = cw
+            lp.height = ch
+            lensSized = true
             l.layoutParams = lp
         }
         l.translationX = current * cellW()
